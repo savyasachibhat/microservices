@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ApiGateway/ApiGateway.csproj" />
+    <Project Path="src/MenuService/MenuService.csproj" />
+    <Project Path="src/OrderService/OrderService.csproj" />
+    <Project Path="src/KitchenService/KitchenService.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TiffinExpress.Tests/TiffinExpress.Tests.csproj" />
+  </Folder>
+</Solution>

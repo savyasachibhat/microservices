@@ -1,0 +1,139 @@
+<div class="page">
+  <header class="header">
+    <div>
+      <h1>Tiffin Express</h1>
+      <p class="subtitle">Microservices demo — YARP Gateway, HTTP + RabbitMQ comms, Serilog &amp; OpenTelemetry</p>
+    </div>
+    <div class="corr-pill" *ngIf="lastCorrelationId" (click)="highlight(lastCorrelationId)" title="Click to highlight matching order and ticket">
+      <span class="corr-label">Last X-Correlation-Id</span>
+      <code>{{ lastCorrelationId }}</code>
+    </div>
+  </header>
+
+  <section class="flow-strip">
+    <span class="hop">Angular UI</span>
+    <span class="arrow">→</span>
+    <span class="hop hop-gateway">ApiGateway :5100 (YARP)</span>
+    <span class="arrow">→</span>
+    <span class="hop">OrderService :5102</span>
+    <span class="arrow">⇄</span>
+    <span class="hop">MenuService :5101 (HTTP)</span>
+    <span class="arrow">→</span>
+    <span class="hop hop-mq">RabbitMQ</span>
+    <span class="arrow">→</span>
+    <span class="hop">KitchenService :5103 (Events)</span>
+  </section>
+
+  <div class="alert alert-error" *ngIf="errorMessage">{{ errorMessage }}</div>
+  <div class="alert alert-ok" *ngIf="message">{{ message }}</div>
+
+  <section class="card order-section">
+    <h2>1. MenuService — Pick a Tiffin &amp; Place Order</h2>
+    <div class="menu-grid">
+      <div
+        class="menu-item"
+        *ngFor="let item of menu"
+        [class.selected]="selectedMenuItemId === item.id"
+        [class.sold-out]="!item.isAvailable"
+        (click)="selectMenuItem(item)"
+      >
+        <div class="menu-top">
+          <span class="menu-category">{{ item.category }}</span>
+          <span class="menu-price">₹{{ item.price }}</span>
+        </div>
+        <h3>{{ item.name }}</h3>
+        <p>{{ item.description }}</p>
+        <div class="menu-footer">
+          <span class="prep">~{{ item.prepMinutes }} min</span>
+          <button type="button" class="btn-small" (click)="toggleAvailability(item, $event)">
+            {{ item.isAvailable ? 'Mark Sold Out' : 'Restock' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <form class="order-form" (ngSubmit)="placeOrder()">
+      <label>
+        Customer
+        <select [(ngModel)]="customerName" name="customerName">
+          <option *ngFor="let name of customerPresets" [value]="name">{{ name }}</option>
+        </select>
+      </label>
+      <label class="qty-field">
+        Qty
+        <input type="number" min="1" max="20" [(ngModel)]="quantity" name="quantity" />
+      </label>
+      <label class="note-field">
+        Note (optional)
+        <input type="text" [(ngModel)]="deliveryNote" name="deliveryNote" placeholder="e.g., Less spicy, extra pickle" />
+      </label>
+      <button type="submit" class="btn-primary" [disabled]="isSubmitting || !selectedItem">
+        {{ isSubmitting ? 'Placing...' : 'Place Order' }}
+        <span *ngIf="selectedItem"> (₹{{ selectedItem.price * quantity }})</span>
+      </button>
+    </form>
+  </section>
+
+  <div class="boards">
+    <section class="card">
+      <div class="board-header">
+        <h2>2. OrderService</h2>
+        <span class="board-tag">Own DB · Sync HTTP + Event Consumer</span>
+      </div>
+      <div class="empty" *ngIf="orders.length === 0">No orders yet.</div>
+      <div
+        class="row-card"
+        *ngFor="let order of orders"
+        [class.highlighted]="highlightedCorrelationId && order.correlationId === highlightedCorrelationId"
+        (click)="highlight(order.correlationId)"
+      >
+        <div class="row-top">
+          <strong>#{{ order.id }} · {{ order.customerName }}</strong>
+          <span [class]="statusClass(order.status)">{{ order.status }}</span>
+        </div>
+        <div class="row-mid">
+          {{ order.quantity }}× {{ order.itemName }} — <strong>₹{{ order.totalAmount }}</strong>
+          <span class="note" *ngIf="order.deliveryNote">· "{{ order.deliveryNote }}"</span>
+        </div>
+        <div class="row-meta">
+          <span>Corr: <code>{{ order.correlationId }}</code></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="board-header">
+        <h2>3. KitchenService</h2>
+        <span class="board-tag">Own DB · Event Consumer + Publisher</span>
+      </div>
+      <div class="empty" *ngIf="tickets.length === 0">Waiting for orders via RabbitMQ...</div>
+      <div
+        class="row-card"
+        *ngFor="let ticket of tickets"
+        [class.highlighted]="highlightedCorrelationId && ticket.correlationId === highlightedCorrelationId"
+        (click)="highlight(ticket.correlationId)"
+      >
+        <div class="row-top">
+          <strong>Order #{{ ticket.orderId }} · {{ ticket.customerName }}</strong>
+          <span [class]="statusClass(ticket.status)">{{ ticket.status }}</span>
+        </div>
+        <div class="row-mid">
+          {{ ticket.quantity }}× {{ ticket.itemName }}
+          <span class="note" *ngIf="ticket.deliveryNote">· "{{ ticket.deliveryNote }}"</span>
+        </div>
+        <div class="row-footer">
+          <span>Corr: <code>{{ ticket.correlationId }}</code></span>
+          <button
+            type="button"
+            class="btn-advance"
+            *ngIf="ticket.canAdvance"
+            (click)="advanceTicket(ticket); $event.stopPropagation()"
+          >
+            Advance Status →
+          </button>
+          <span class="done-label" *ngIf="!ticket.canAdvance">Done</span>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>

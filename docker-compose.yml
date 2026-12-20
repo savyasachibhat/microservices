@@ -1,0 +1,86 @@
+# Ready-to-run Docker Compose setup for Tiffin Express (Project 10).
+# Start with: docker compose up --build
+# NOTE: Requires Docker Desktop running locally.
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  menu-service:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+    command: dotnet run --project src/MenuService --urls http://+:8080
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__Provider: InMemory
+      Logging__UseJson: "true"
+    ports:
+      - "5101:8080"
+
+  order-service:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+    command: dotnet run --project src/OrderService --urls http://+:8080
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__Provider: InMemory
+      Messaging__Provider: RabbitMq
+      ConnectionStrings__RabbitMq: amqp://guest:guest@rabbitmq:5672/
+      Services__MenuServiceUrl: http://menu-service:8080
+      Logging__UseJson: "true"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      menu-service:
+        condition: service_started
+    ports:
+      - "5102:8080"
+
+  kitchen-service:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+    command: dotnet run --project src/KitchenService --urls http://+:8080
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__Provider: InMemory
+      Messaging__Provider: RabbitMq
+      ConnectionStrings__RabbitMq: amqp://guest:guest@rabbitmq:5672/
+      Logging__UseJson: "true"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "5103:8080"
+
+  api-gateway:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+    command: dotnet run --project src/ApiGateway --urls http://+:8080
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ReverseProxy__Clusters__menu-cluster__Destinations__primary__Address: http://menu-service:8080
+      ReverseProxy__Clusters__orders-cluster__Destinations__primary__Address: http://order-service:8080
+      ReverseProxy__Clusters__kitchen-cluster__Destinations__primary__Address: http://kitchen-service:8080
+      Logging__UseJson: "true"
+    depends_on:
+      - menu-service
+      - order-service
+      - kitchen-service
+    ports:
+      - "5100:8080"
