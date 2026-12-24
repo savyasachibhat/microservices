@@ -46,18 +46,27 @@ original microservices/gateway/correlation-ID work above was already complete an
 separate from the rest of this README on purpose, so it's clear what's original project scope
 and what's the later "what happens when things go wrong at scale" upgrade:
 
-- **Resilience** — a composed Polly pipeline (retry → circuit breaker → per-attempt timeout) on
-  OrderService's call to MenuService, fixing a real bug where a MenuService outage used to hang
-  every request for the full 5-second timeout.
-- **RabbitMQ retry + dead-letter queue** — found that failed messages were being silently
-  dropped; replaced with a real TTL-based retry + terminal DLQ.
-- **Observability** — real health checks (replacing a hardcoded `"Healthy"` response) and
-  OpenTelemetry metrics, across all 4 services.
-- **Data consistency** — the outbox pattern, fixing a dual-write bug between OrderService's
-  database and its RabbitMQ publish.
-- **Architecture** — refactored OrderService's controller to CQRS (MediatR).
-- **Load testing** — a k6 script targeting the resilience pipeline specifically (baseline vs.
-  MenuService-outage scenarios).
+- **Resilience** — tool: `Microsoft.Extensions.Http.Resilience` (Polly under the hood). Used to
+  wrap OrderService's HTTP call to MenuService in a composed retry → circuit breaker →
+  per-attempt timeout pipeline, fixing a real bug where a MenuService outage used to hang every
+  request for the full 5-second timeout instead of failing fast.
+- **RabbitMQ retry + dead-letter queue** — tool: RabbitMQ's own TTL + dead-letter-exchange
+  mechanics (no extra package - just topology/config). Used because the consumer code was found
+  to be silently dropping failed messages; this gives failed messages a bounded number of
+  automatic retries before landing in a terminal queue instead of vanishing.
+- **Observability** — tools: `Microsoft.Extensions.Diagnostics.HealthChecks` (real health checks,
+  replacing a hardcoded `"Healthy"` response) and `OpenTelemetry` + `OpenTelemetry.Exporter.Console`
+  (metrics across all 4 services). Used so an operator can actually tell whether a dependency is
+  down, instead of every service reporting healthy regardless of reality.
+- **Data consistency** — pattern: the transactional outbox (plain EF Core, no extra package).
+  Used because OrderService saved an order and published its event as two separate steps - if
+  RabbitMQ was down at that exact moment, the order was saved but the kitchen never found out.
+  The outbox makes the save and the "to-be-published" record atomic.
+- **Architecture** — tool: `MediatR` (pinned to `12.4.1` specifically for its license - see the
+  architecture section below). Used to refactor OrdersController from containing all the business
+  logic directly into CQRS: the controller only translates HTTP ↔ command/query now.
+- **Load testing** — tool: k6. Used to measure, not just claim, the actual effect of the
+  resilience pipeline above - a baseline scenario and a MenuService-outage scenario, compared.
 
 See below for the full detail on each, including what's verified live vs. not.
 
