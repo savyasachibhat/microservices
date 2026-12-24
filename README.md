@@ -39,6 +39,28 @@ Notice the **database-per-service** design: `MenuService`, `OrderService`, and `
 - **Serilog + OpenTelemetry** — the standard modern .NET observability pairing. Serilog writes structured logs (readable text in dev, compact JSON when `Logging:UseJson=true` for log tools in production), and every log line includes `ServiceName`, `CorrelationId`, and `TraceId`. OpenTelemetry creates W3C traces across ASP.NET Core, `HttpClient`, and RabbitMQ publish/consume spans—and stays ready to export to Jaeger, Grafana Tempo, or the .NET Aspire Dashboard by setting `OpenTelemetry:OtlpEndpoint`.
 - **Both sync HTTP and async RabbitMQ** — HTTP is used when `OrderService` needs an immediate answer ("is this dish available and what does it cost?"). RabbitMQ events are used when notifying the kitchen doesn't need to block the customer's checkout—and when the kitchen advances a ticket back to `OrderService`.
 
+## What was added in the production-hardening pass
+
+Everything in this section and the next was added in a dedicated follow-up pass, after the
+original microservices/gateway/correlation-ID work above was already complete and working. Kept
+separate from the rest of this README on purpose, so it's clear what's original project scope
+and what's the later "what happens when things go wrong at scale" upgrade:
+
+- **Resilience** — a composed Polly pipeline (retry → circuit breaker → per-attempt timeout) on
+  OrderService's call to MenuService, fixing a real bug where a MenuService outage used to hang
+  every request for the full 5-second timeout.
+- **RabbitMQ retry + dead-letter queue** — found that failed messages were being silently
+  dropped; replaced with a real TTL-based retry + terminal DLQ.
+- **Observability** — real health checks (replacing a hardcoded `"Healthy"` response) and
+  OpenTelemetry metrics, across all 4 services.
+- **Data consistency** — the outbox pattern, fixing a dual-write bug between OrderService's
+  database and its RabbitMQ publish.
+- **Architecture** — refactored OrderService's controller to CQRS (MediatR).
+- **Load testing** — a k6 script targeting the resilience pipeline specifically (baseline vs.
+  MenuService-outage scenarios).
+
+See below for the full detail on each, including what's verified live vs. not.
+
 ## Production hardening
 
 **Status: resilience, observability, and the outbox pattern verified live; CQRS verified live and via tests; load testing written but not yet run (see caveat below).** Added after the original microservices/gateway/correlation-ID work above, specifically targeting "what happens when things go wrong at scale" - the kind of production concern a basic CRUD demo doesn't surface.
