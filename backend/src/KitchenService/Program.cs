@@ -1,7 +1,10 @@
 using KitchenService.Data;
+using KitchenService.HealthChecks;
 using KitchenService.Messaging;
 using KitchenService.Middleware;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
+using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Serilog;
@@ -39,6 +42,7 @@ public class Program
         });
 
         var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+        var useConsoleExporter = builder.Configuration.GetValue<bool>("OpenTelemetry:UseConsoleExporter");
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(r => r.AddService(serviceName))
             .WithTracing(tracing =>
@@ -51,6 +55,28 @@ public class Program
                 if (!string.IsNullOrWhiteSpace(otlpEndpoint))
                 {
                     tracing.AddOtlpExporter(opt => opt.Endpoint = new Uri(otlpEndpoint));
+                }
+
+                if (useConsoleExporter)
+                {
+                    tracing.AddConsoleExporter();
+                }
+            })
+            .WithMetrics(metrics =>
+            {
+                metrics
+                    .AddAspNetCoreInstrumentation()
+                    .AddHttpClientInstrumentation()
+                    .AddRuntimeInstrumentation();
+
+                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+                {
+                    metrics.AddOtlpExporter(opt => opt.Endpoint = new Uri(otlpEndpoint));
+                }
+
+                if (useConsoleExporter)
+                {
+                    metrics.AddConsoleExporter();
                 }
             });
 
@@ -68,6 +94,9 @@ public class Program
             }
         });
 
+        var healthChecksBuilder = builder.Services.AddHealthChecks()
+            .AddDbContextCheck<KitchenDbContext>("database");
+
         var messagingProvider = builder.Configuration["Messaging:Provider"] ?? "RabbitMq";
         if (string.Equals(messagingProvider, "InMemory", StringComparison.OrdinalIgnoreCase))
         {
@@ -78,6 +107,7 @@ public class Program
         {
             builder.Services.AddSingleton<IKitchenEventPublisher, RabbitMqKitchenEventPublisher>();
             builder.Services.AddHostedService<OrderPlacedConsumer>();
+            healthChecksBuilder.AddCheck<RabbitMqHealthCheck>("rabbitmq");
         }
 
         builder.Services.AddControllers();
@@ -102,13 +132,7 @@ public class Program
             app.UseSwaggerUI();
         }
 
-        app.MapGet("/health", (IConfiguration config) => Results.Ok(new
-        {
-            service = serviceName,
-            status = "Healthy",
-            databaseProvider = config["Database:Provider"] ?? "InMemory",
-            messagingProvider = config["Messaging:Provider"] ?? "RabbitMq"
-        }));
+        app.MapHealthChecks("/health", new HealthCheckOptions { ResponseWriter = JsonHealthCheckWriter.WriteResponse });
 
         app.MapControllers();
 

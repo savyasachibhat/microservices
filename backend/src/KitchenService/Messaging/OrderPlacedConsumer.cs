@@ -43,11 +43,14 @@ public sealed class OrderPlacedConsumer(
                     autoDelete: false,
                     cancellationToken: stoppingToken);
 
+                var deadLetterArgs = await RabbitMqRetryTopology.DeclareAsync(channel, stoppingToken);
+
                 await channel.QueueDeclareAsync(
                     queue: QueueName,
                     durable: true,
                     exclusive: false,
                     autoDelete: false,
+                    arguments: deadLetterArgs,
                     cancellationToken: stoppingToken);
 
                 await channel.QueueBindAsync(
@@ -143,8 +146,29 @@ public sealed class OrderPlacedConsumer(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to process OrderPlacedEvent");
-            await channel.BasicNackAsync(ea.DeliveryTag, false, requeue: false, cancellationToken: cancellationToken);
+            var attempt = RabbitMqRetryTopology.GetRetryAttemptCount(ea.BasicProperties, QueueName) + 1;
+
+            if (attempt > RabbitMqRetryTopology.MaxRetries)
+            {
+                logger.LogError(
+                    ex,
+                    "Failed to process OrderPlacedEvent after {Attempt} attempts - sending to dead-letter queue {DeadLetterQueue}",
+                    attempt,
+                    RabbitMqRetryTopology.DeadLetterQueueName);
+                await RabbitMqRetryTopology.PublishToDeadLetterQueueAsync(channel, ea.Body, ea.BasicProperties, cancellationToken);
+                await channel.BasicAckAsync(ea.DeliveryTag, false, cancellationToken);
+            }
+            else
+            {
+                logger.LogWarning(
+                    ex,
+                    "Failed to process OrderPlacedEvent (attempt {Attempt}/{MaxRetries}) - routing to retry queue for a delayed re-attempt",
+                    attempt,
+                    RabbitMqRetryTopology.MaxRetries);
+                // requeue: false sends it to the main queue's dead-letter target (the retry
+                // exchange/queue declared above), not back onto this same queue immediately.
+                await channel.BasicNackAsync(ea.DeliveryTag, false, requeue: false, cancellationToken: cancellationToken);
+            }
         }
     }
 

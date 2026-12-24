@@ -1,4 +1,7 @@
+using ApiGateway.HealthChecks;
 using ApiGateway.Middleware;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Serilog;
@@ -35,6 +38,7 @@ public class Program
         });
 
         var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+        var useConsoleExporter = builder.Configuration.GetValue<bool>("OpenTelemetry:UseConsoleExporter");
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(r => r.AddService(serviceName))
             .WithTracing(tracing =>
@@ -47,7 +51,43 @@ public class Program
                 {
                     tracing.AddOtlpExporter(opt => opt.Endpoint = new Uri(otlpEndpoint));
                 }
+
+                if (useConsoleExporter)
+                {
+                    tracing.AddConsoleExporter();
+                }
+            })
+            .WithMetrics(metrics =>
+            {
+                metrics
+                    .AddAspNetCoreInstrumentation()
+                    .AddHttpClientInstrumentation()
+                    .AddRuntimeInstrumentation();
+
+                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+                {
+                    metrics.AddOtlpExporter(opt => opt.Endpoint = new Uri(otlpEndpoint));
+                }
+
+                if (useConsoleExporter)
+                {
+                    metrics.AddConsoleExporter();
+                }
             });
+
+        builder.Services.AddHttpClient();
+
+        var menuServiceUrl = builder.Configuration["ReverseProxy:Clusters:menu-cluster:Destinations:primary:Address"] ?? "http://localhost:5101";
+        var orderServiceUrl = builder.Configuration["ReverseProxy:Clusters:orders-cluster:Destinations:primary:Address"] ?? "http://localhost:5102";
+        var kitchenServiceUrl = builder.Configuration["ReverseProxy:Clusters:kitchen-cluster:Destinations:primary:Address"] ?? "http://localhost:5103";
+
+        // Real health checks: pings each downstream service's own /health. This is separate
+        // from (and a human-visible complement to) YARP's own active health checks below,
+        // which only affect routing decisions and aren't otherwise visible via an endpoint.
+        builder.Services.AddHealthChecks()
+            .AddTypeActivatedCheck<DownstreamServiceHealthCheck>("menu-service", args: ["MenuService", menuServiceUrl])
+            .AddTypeActivatedCheck<DownstreamServiceHealthCheck>("order-service", args: ["OrderService", orderServiceUrl])
+            .AddTypeActivatedCheck<DownstreamServiceHealthCheck>("kitchen-service", args: ["KitchenService", kitchenServiceUrl]);
 
         var allowedOrigin = builder.Configuration["Cors:AllowedOrigin"] ?? "http://localhost:4200";
         builder.Services.AddCors(options =>
@@ -59,6 +99,13 @@ public class Program
                     .WithExposedHeaders(CorrelationIdMiddleware.HeaderName));
         });
 
+        // Active health check monitoring (IActiveHealthCheckMonitor etc.) is registered
+        // automatically by AddReverseProxy() itself in this version of YARP - there's no
+        // public .AddActiveHealthChecks() builder method to opt in with (confirmed via
+        // reflection: that method exists but on an internal class, so it isn't actually
+        // callable from outside the YARP assembly despite some docs/examples showing it).
+        // Each cluster's HealthCheck.Active config block in appsettings.json is what actually
+        // turns probing on per-cluster.
         builder.Services.AddReverseProxy()
             .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
 
@@ -78,17 +125,7 @@ public class Program
             routes = new[] { "/api/menu", "/api/orders", "/api/kitchen", "/health" }
         }));
 
-        app.MapGet("/health", (IConfiguration config) => Results.Ok(new
-        {
-            service = serviceName,
-            status = "Healthy",
-            upstreams = new
-            {
-                menu = config["ReverseProxy:Clusters:menu-cluster:Destinations:primary:Address"],
-                orders = config["ReverseProxy:Clusters:orders-cluster:Destinations:primary:Address"],
-                kitchen = config["ReverseProxy:Clusters:kitchen-cluster:Destinations:primary:Address"]
-            }
-        }));
+        app.MapHealthChecks("/health", new HealthCheckOptions { ResponseWriter = JsonHealthCheckWriter.WriteResponse });
 
         app.MapReverseProxy();
 

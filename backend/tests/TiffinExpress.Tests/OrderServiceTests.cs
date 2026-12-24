@@ -60,11 +60,34 @@ public class OrderServiceTests
         created.TotalAmount.Should().Be(450m);
         created.CorrelationId.Should().Be("req-order-trace-01");
 
+        // Publish is no longer synchronous with the request now that OrdersController writes
+        // an OutboxMessage instead of calling the publisher directly (the outbox pattern -
+        // see OrderDbContext/OutboxDispatcher) - OutboxDispatcher's background polling loop
+        // (every 2s) is what actually calls IOrderEventPublisher, so this has to wait for it
+        // rather than assert immediately.
         var bus = factory.Services.GetRequiredService<InMemoryOrderEventBus>();
+        await WaitUntilAsync(() => bus.PublishedOrders.Any(e => e.OrderId == created.Id), timeout: TimeSpan.FromSeconds(5));
+
         bus.PublishedOrders.Should().ContainSingle(e =>
             e.OrderId == created.Id &&
             e.CustomerName == "Rohan Iyer" &&
             e.CorrelationId == "req-order-trace-01");
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+        }
+
+        throw new TimeoutException($"Condition was not met within {timeout}.");
     }
 
     [Fact]

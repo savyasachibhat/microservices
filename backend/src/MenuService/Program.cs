@@ -1,6 +1,9 @@
 using MenuService.Data;
+using MenuService.HealthChecks;
 using MenuService.Middleware;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
+using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Serilog;
@@ -38,6 +41,7 @@ public class Program
         });
 
         var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+        var useConsoleExporter = builder.Configuration.GetValue<bool>("OpenTelemetry:UseConsoleExporter");
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(r => r.AddService(serviceName))
             .WithTracing(tracing =>
@@ -49,6 +53,28 @@ public class Program
                 if (!string.IsNullOrWhiteSpace(otlpEndpoint))
                 {
                     tracing.AddOtlpExporter(opt => opt.Endpoint = new Uri(otlpEndpoint));
+                }
+
+                if (useConsoleExporter)
+                {
+                    tracing.AddConsoleExporter();
+                }
+            })
+            .WithMetrics(metrics =>
+            {
+                metrics
+                    .AddAspNetCoreInstrumentation()
+                    .AddHttpClientInstrumentation()
+                    .AddRuntimeInstrumentation();
+
+                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+                {
+                    metrics.AddOtlpExporter(opt => opt.Endpoint = new Uri(otlpEndpoint));
+                }
+
+                if (useConsoleExporter)
+                {
+                    metrics.AddConsoleExporter();
                 }
             });
 
@@ -65,6 +91,11 @@ public class Program
                 options.UseInMemoryDatabase(dbName);
             }
         });
+
+        // Real health checks: actually queries the DbContext rather than reporting "Healthy"
+        // unconditionally the way the old /health endpoint did.
+        builder.Services.AddHealthChecks()
+            .AddDbContextCheck<MenuDbContext>("database");
 
         builder.Services.AddControllers();
         builder.Services.AddEndpointsApiExplorer();
@@ -88,12 +119,7 @@ public class Program
             app.UseSwaggerUI();
         }
 
-        app.MapGet("/health", (IConfiguration config) => Results.Ok(new
-        {
-            service = serviceName,
-            status = "Healthy",
-            databaseProvider = config["Database:Provider"] ?? "InMemory"
-        }));
+        app.MapHealthChecks("/health", new HealthCheckOptions { ResponseWriter = JsonHealthCheckWriter.WriteResponse });
 
         app.MapControllers();
 
